@@ -159,7 +159,7 @@ Permisos:
 
 La persistencia de la sesión será automática y no requerirá seleccionar una casilla de recordatorio.
 
-La sesión podrá finalizar por cierre voluntario, revocación administrativa, invalidación de credenciales o eliminación de los datos locales de la aplicación.
+La sesión podrá finalizar por cierre voluntario, revocación administrativa, invalidación de credenciales, un nuevo inicio de sesión válido de la misma cuenta o eliminación de los datos locales de la aplicación. Cada cuenta conserva solo su última sesión iniciada correctamente.
 
 ### 6.2. Módulo de escaneo QR
 

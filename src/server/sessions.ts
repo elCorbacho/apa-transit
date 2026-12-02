@@ -65,8 +65,13 @@ export async function loginSession(input: unknown, request: Request) {
   if (!parsed.success || upstream.userId !== initial.id || upstream.expiresAt <= Date.now() / 1000) throw fail();
   const token = newSessionToken();
   const profile = await database().transaction(async tx => {
-    const current = (await tx.query<ProfileRow>("select * from apa_private.profiles where id=$1 for share", [initial.id])).rows[0];
+    // Serialize logins on the profile before locking session rows.
+    const current = (await tx.query<ProfileRow>("select * from apa_private.profiles where id=$1 for update", [initial.id])).rows[0];
     if (!usable(current) || String(current.auth_version) !== String(initial.auth_version)) throw fail();
+    await tx.query(
+      "update apa_private.app_sessions set revoked_at=clock_timestamp() where user_id=$1 and revoked_at is null and expires_at > clock_timestamp()",
+      [current.id]
+    );
     await tx.query(`insert into apa_private.app_sessions(token_hash,user_id,auth_tokens,auth_expires_at,expires_at)
       values ($1,$2,$3,to_timestamp($4),clock_timestamp()+$5*interval '1 day')`, [
       hashSessionToken(token), current.id,

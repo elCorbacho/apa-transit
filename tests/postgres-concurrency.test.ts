@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { Database, Queryable } from "../src/server/db";
 import { POST as login } from "../src/app/api/auth/login/route";
 import { POST as capture } from "../src/app/api/movements/route";
+import { GET as me } from "../src/app/api/me/route";
 
 const mocks = vi.hoisted(() => ({ store: null as unknown, signIn: vi.fn(), refresh: vi.fn() }));
 vi.mock("../src/server/db", () => ({ database: () => mocks.store }));
@@ -76,7 +77,7 @@ async function expectBlocked(sql: string) {
   throw new Error(`PostgreSQL did not report a blocked ${sql} query.`);
 }
 
-describe.skipIf(!socket)("M02/M04 with independent PostgreSQL connections", () => {
+describe.skipIf(!socket)("Session and movement concurrency with independent PostgreSQL connections", () => {
   beforeAll(async () => {
     // Opt in only to an explicitly selected local UNIX socket. Never use PGHOST.
     if (!socket!.startsWith("/") || !Number.isInteger(port) || port < 1 || port > 65535) {
@@ -160,9 +161,32 @@ describe.skipIf(!socket)("M02/M04 with independent PostgreSQL connections", () =
     vi.unstubAllEnvs();
   });
 
-  it("M02: concurrent sessions commit one movement and replay its original snapshot", async () => {
+  it("serializes simultaneous valid logins and leaves only the second session usable", async () => {
+    const barrier = gate("select * from apa_private.profiles where id=$1");
+    const first = signedIn();
+    let second: Promise<string> | undefined;
+    try {
+      await Promise.race([barrier.reached, first.then(() => { throw new Error("Login did not reach the profile lock."); })]);
+      second = signedIn();
+      await expectBlocked("select * from apa_private.profiles where id=$1");
+      barrier.release();
+      const [oldCookie, newCookie] = await Promise.all([first, second]);
+      const profile = (cookie: string) => me(new Request(`${origin}/api/me`, { headers: { cookie } }));
+      expect((await profile(oldCookie)).status).toBe(401);
+      expect((await profile(newCookie)).status).toBe(200);
+      expect((await admin.query("select id from apa_private.profiles where id=$1", [user])).rowCount).toBe(1);
+      expect((await admin.query("select token_hash from apa_private.app_sessions where user_id=$1 and revoked_at is null", [user])).rowCount).toBe(1);
+    } finally {
+      barrier.release();
+      await Promise.allSettled(second ? [first, second] : [first]);
+    }
+  });
+
+  it("M02: concurrent legacy sessions commit one movement and replay its original snapshot", async () => {
     const firstCookie = await signedIn();
     const secondCookie = await signedIn();
+    // Simulate two sessions issued before the single-session policy rolled out.
+    await admin.query("update apa_private.app_sessions set revoked_at=null where user_id=$1", [user]);
     const body = { qrPayload: `APA-TRANSIT:LOC:${qr}`, requestId: "11111111-1111-4111-8111-111111111111" };
     const barrier = gate("from apa_private.locations");
     const first = capture(request(body, firstCookie));

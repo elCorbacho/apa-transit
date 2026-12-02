@@ -164,6 +164,43 @@ it("keeps the admin credential out of sign-in and refresh but uses it for update
 });
 
 describe("authentication through HTTP handlers", () => {
+  it("replaces the previous session only after a valid login", async () => {
+    const first = await signedIn();
+    mocks.signIn.mockResolvedValueOnce({ ...providerSession(), userId: other });
+    const differentAccount = await login(request("/api/auth/login", { username: "admin.test", password: "synthetic-password" }));
+    expect(differentAccount.status).toBe(200);
+    const otherCookie = differentAccount.headers.get("set-cookie")!.split(";")[0];
+    mocks.signIn.mockRejectedValueOnce(new ApiError(401, "AUTH_REJECTED", "Synthetic rejection"));
+    const rejected = await login(request("/api/auth/login", { username: "operator.test", password: "invalid" }));
+    expect(rejected.status).toBe(401);
+    expect(rejected.headers.get("set-cookie")).toBeNull();
+    expect((await me(request("/api/me", undefined, first.cookie))).status).toBe(200);
+
+    const second = await signedIn();
+    expect(second.cookie).not.toBe(first.cookie);
+    const replaced = await me(request("/api/me", undefined, first.cookie));
+    expect(replaced.status).toBe(401);
+    expect(await replaced.json()).toMatchObject({ error: { code: "SESSION_INVALID" } });
+    expect((await me(request("/api/me", undefined, second.cookie))).status).toBe(200);
+    expect((await me(request("/api/me", undefined, otherCookie))).status).toBe(200);
+    expect((await db.query("select revoked_at is not null as revoked from apa_private.app_sessions where user_id=$1 order by revoked desc", [user])).rows)
+      .toEqual([{ revoked: true }, { revoked: false }]);
+  });
+
+  it("rolls back session replacement if the new session cannot be stored", async () => {
+    const first = await signedIn();
+    await db.exec("alter table apa_private.app_sessions add constraint synthetic_reject_insert check (revoked_at is not null) not valid");
+    try {
+      const response = await login(request("/api/auth/login", { username: "operator.test", password: "synthetic-password" }));
+      expect(response.status).toBe(503);
+      expect(response.headers.get("set-cookie")).toBeNull();
+    } finally {
+      await db.exec("alter table apa_private.app_sessions drop constraint synthetic_reject_insert");
+    }
+    expect((await me(request("/api/me", undefined, first.cookie))).status).toBe(200);
+    expect((await db.query("select revoked_at from apa_private.app_sessions")).rows).toEqual([{ revoked_at: null }]);
+  });
+
   it("issues only an opaque secure cookie and stores hashed/encrypted session material", async () => {
     const { response, header, cookie } = await signedIn();
     expect(header).toMatch(/^__Host-apa_session=[A-Za-z0-9_-]{43};/);

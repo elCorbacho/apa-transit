@@ -4,7 +4,7 @@ Ejecutar con datos sintéticos en un ambiente aislado y repetir los controles Au
 
 | Caso | Prueba y resultado esperado | Requisitos |
 |---|---|---|
-| A01 | Login con usuario activo y con credenciales inválidas. Solo el válido obtiene cookie y perfil. | RF-001, 004 |
+| A01 | Iniciar sesión en dos navegadores con la misma cuenta. Solo el último login válido conserva acceso; un intento inválido no cierra la sesión vigente. | RF-001, 004 |
 | A02 | Instalar, cerrar y reabrir. La sesión persiste. Forzar renovación concurrente y comprobar que se mantiene una sesión consistente. | RF-002–003 |
 | A03 | Salir, vencer o revocar sesión y volver a solicitar datos con la cookie anterior. El servidor deniega acceso. | RF-004–005, 008 |
 | A04 | Operador consulta perfil y prueba rutas administrativas. Las operaciones denegadas no alteran datos. | RF-006–010 |

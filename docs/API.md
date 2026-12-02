@@ -33,6 +33,10 @@ La PWA consume el mismo origen. Las respuestas protegidas y de sesión usan `Cac
 tokens ni contraseñas. El login acepta únicamente `username` y `password`, normaliza
 el nombre de usuario y limita el cuerpo JSON a 8 KiB. La cookie
 `__Host-apa_session` es opaca, persistente, HttpOnly y Secure, con SameSite=Lax.
+Un login exitoso revoca las sesiones activas anteriores de la misma cuenta en
+la transacción que guarda la nueva. Una cookie reemplazada recibe `401 SESSION_INVALID`
+en rutas protegidas. Un login rechazado no cierra la sesión existente. Las
+sesiones anteriores al despliegue se reemplazan en el próximo login válido.
 El cierre devuelve 204 y expira la cookie incluso cuando la sesión ya estaba revocada.
 
 La renovación ocurre en el servidor al consultar una sesión cuyo token Auth está

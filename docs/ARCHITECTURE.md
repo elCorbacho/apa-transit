@@ -43,7 +43,7 @@ sequenceDiagram
     V->>A: Autenticar desde servidor
     A-->>V: Identidad y tokens
     V->>D: Bloquear perfil y revalidar versión
-    V->>D: Guardar sesión de aplicación
+    V->>D: Bloquear perfil, revocar sesiones anteriores y guardar la nueva en una transacción
     V-->>P: Cookie opaca HttpOnly
     P->>V: Solicitud protegida
     V->>D: Comprobar sesión, rol y cuenta activa
