@@ -36,6 +36,8 @@ Ejecute `npm test` y `npm run typecheck`. `tests/auth.test.ts` invoca los handle
 HTTP reales con PostgreSQL embebido (PGlite), cuentas sintéticas y Auth simulado.
 Comprueba cookie, almacenamiento cifrado, perfil/último movimiento propio,
 denegaciones, versión de cuenta, revocación, renovación, logout y límites.
+También comprueba que un administrador puede crear cuentas de ambos roles
+con la clave administrativa y que un operador no puede dar de alta usuarios.
 `tests/database.test.ts` comprueba permisos del rol de aplicación y snapshots.
 
 La concurrencia del test de renovación ocurre sobre una conexión PGlite

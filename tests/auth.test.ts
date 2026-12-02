@@ -1,19 +1,26 @@
 import { PGlite } from "@electric-sql/pglite";
 import { readFile } from "node:fs/promises";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Database, Queryable } from "../src/server/db";
 import { ApiError } from "../src/server/errors";
 import { POST as login } from "../src/app/api/auth/login/route";
 import { POST as logout } from "../src/app/api/auth/logout/route";
 import { GET as me } from "../src/app/api/me/route";
+import { POST as createUser } from "../src/app/api/admin/users/route";
 
 const mocks = vi.hoisted(() => ({
   store: null as unknown, signIn: vi.fn(), refresh: vi.fn()
 }));
 vi.mock("../src/server/db", () => ({ database: () => mocks.store }));
-vi.mock("../src/server/auth-provider", () => ({
-  authProvider: () => ({ signIn: mocks.signIn, refresh: mocks.refresh })
-}));
+vi.mock("../src/server/auth-provider", async importOriginal => {
+  const original = await importOriginal<typeof import("../src/server/auth-provider")>();
+  return {
+    authProvider: () => ({
+      adminCreateUser: original.authProvider().adminCreateUser,
+      signIn: mocks.signIn, refresh: mocks.refresh
+    })
+  };
+});
 
 const user = "00000000-0000-4000-8000-000000000001";
 const other = "00000000-0000-4000-8000-000000000002";
@@ -56,6 +63,7 @@ beforeEach(async () => {
   mocks.refresh.mockReset().mockResolvedValue({ ...providerSession(), refreshToken: "synthetic-rotated-token" });
 });
 afterAll(async () => { vi.unstubAllEnvs(); await db?.close(); });
+afterEach(() => vi.unstubAllGlobals());
 
 function request(path: string, body?: unknown, cookie?: string) {
   return new Request(`${origin}${path}`, {
@@ -70,6 +78,90 @@ async function signedIn() {
   const header = response.headers.get("set-cookie")!;
   return { response, header, cookie: header.split(";")[0] };
 }
+
+describe("admin account creation through HTTP", () => {
+  const payload = (role: "admin" | "operator") => ({
+    username: "new.test", fullName: "Synthetic New User", email: "new@example.invalid",
+    password: "synthetic-password", role
+  });
+
+  it.each(["operator", "admin"] as const)("creates an %s profile using the admin credential", async role => {
+    const target = "00000000-0000-4000-8000-000000000003";
+    // Model the identity already persisted by the upstream Auth service.
+    await db.query("insert into auth.users values ($1)", [target]);
+    mocks.signIn.mockResolvedValueOnce({ ...providerSession(), userId: other });
+    const admin = await login(request("/api/auth/login", { username: "admin.test", password: "synthetic-password" }));
+    expect(admin.status).toBe(200);
+    const cookie = admin.headers.get("set-cookie")!.split(";")[0];
+    const upstream = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      if (req.headers.get("apikey") !== "synthetic-admin-key") {
+        return Response.json({ message: "Not allowed" }, { status: 403 });
+      }
+      expect(req.url).toBe("https://auth.example.invalid/auth/v1/admin/users");
+      expect(req.method).toBe("POST");
+      expect(await req.json()).toMatchObject({
+        email: "new@example.invalid", password: "synthetic-password", email_confirm: true
+      });
+      return Response.json({ id: target }, { status: 201 });
+    });
+    vi.stubGlobal("fetch", upstream);
+
+    const response = await createUser(request("/api/admin/users", payload(role), cookie));
+    expect(response.status).toBe(201);
+    const body = await response.json();
+    expect(body).toMatchObject({ id: target, username: "new.test", role, isActive: true });
+    expect(body).not.toHaveProperty("password");
+    expect(upstream).toHaveBeenCalledTimes(1);
+    expect((await db.query("select role from apa_private.profiles where id=$1", [target])).rows).toEqual([{ role }]);
+    expect((await db.query("select actor_id, action, result from apa_private.audit_events where target_id=$1", [target])).rows)
+      .toEqual([{ actor_id: other, action: "user_create", result: "success" }]);
+  });
+
+  it("denies account creation by an operator before contacting Auth", async () => {
+    const { cookie } = await signedIn();
+    const upstream = vi.fn();
+    vi.stubGlobal("fetch", upstream);
+    const response = await createUser(request("/api/admin/users", payload("admin"), cookie));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: { code: "ROLE_DENIED" } });
+    expect(upstream).not.toHaveBeenCalled();
+    expect((await db.query("select id from apa_private.profiles where username='new.test'")).rows).toEqual([]);
+  });
+});
+
+it("keeps the admin credential out of sign-in and refresh but uses it for update and cleanup", async () => {
+  const { authProvider } = await vi.importActual<typeof import("../src/server/auth-provider")>("../src/server/auth-provider");
+  const calls: Array<[string, string, string | null, string | null]> = [];
+  const userPath = `/auth/v1/admin/users/${other}`;
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const req = new Request(input, init);
+    const url = new URL(req.url);
+    calls.push([req.method, url.pathname + url.search, req.headers.get("apikey"), req.headers.get("authorization")]);
+    if (url.pathname === "/auth/v1/token") {
+      return Response.json({
+        user: { id: other }, access_token: "synthetic-access-token",
+        refresh_token: "synthetic-refresh-token", token_type: "bearer", expires_in: 3600
+      });
+    }
+    return Response.json({ id: other });
+  });
+
+  const provider = authProvider();
+  await expect(provider.signIn("admin@example.invalid", "synthetic-password")).resolves.toMatchObject({ userId: other });
+  await expect(provider.refresh("synthetic-refresh-token")).resolves.toMatchObject({ userId: other });
+  await expect(provider.adminUpdateUser(other, { email: "updated@example.invalid" })).resolves.toBeUndefined();
+  await expect(provider.adminDeleteUser(other)).resolves.toBeUndefined();
+  const regular = ["synthetic-auth-key", "Bearer synthetic-auth-key"];
+  const elevated = ["synthetic-admin-key", "Bearer synthetic-admin-key"];
+  expect(calls).toEqual([
+    ["POST", "/auth/v1/token?grant_type=password", ...regular],
+    ["POST", "/auth/v1/token?grant_type=refresh_token", ...regular],
+    ["PUT", userPath, ...elevated],
+    ["GET", userPath, ...elevated],
+    ["DELETE", userPath, ...elevated]
+  ]);
+});
 
 describe("authentication through HTTP handlers", () => {
   it("issues only an opaque secure cookie and stores hashed/encrypted session material", async () => {

@@ -10,7 +10,7 @@ export type ProviderSession = {
 export function authProvider() {
   const config = readServerConfig();
   // Never share an auth client or mutable upstream session between requests.
-  const client = createClient(config.supabaseUrl, config.authKey, {
+  const clientFor = (key: string) => createClient(config.supabaseUrl, key, {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
     global: {
       fetch: (input, init) => fetch(input, {
@@ -21,6 +21,9 @@ export function authProvider() {
       })
     }
   });
+  const client = clientFor(config.authKey);
+  let adminClient: ReturnType<typeof clientFor> | undefined;
+  const admin = () => (adminClient ??= clientFor(config.adminKey)).auth.admin;
   function reject(error: { status?: number } | null): never {
     if (error?.status && [400, 401, 403].includes(error.status)) {
       throw new ApiError(401, "AUTH_REJECTED", "Authentication failed.");
@@ -45,11 +48,11 @@ export function authProvider() {
       };
     },
     async adminUpdateUser(userId: string, updates: { email?: string; password?: string }): Promise<void> {
-      const { error } = await client.auth.admin.updateUserById(userId, updates);
+      const { error } = await admin().updateUserById(userId, updates);
       if (error) reject(error);
     },
     async adminCreateUser(email: string, password: string): Promise<string> {
-      const { data, error } = await client.auth.admin.createUser({
+      const { data, error } = await admin().createUser({
         email,
         password,
         email_confirm: true
@@ -58,7 +61,7 @@ export function authProvider() {
       return data.user!.id;
     },
     async adminDeleteUser(userId: string): Promise<void> {
-      const { error } = await client.auth.admin.deleteUser(userId);
+      const { error } = await admin().deleteUser(userId);
       if (error) reject(error);
     }
   };
